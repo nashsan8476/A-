@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 <!-- 新条目格式：- [类型] 描述（类型取值：新功能/改进/修复/文档/测试/chore）-->
 <!-- 每条独立一行追加到本段末尾，无需分类标题，合并时冲突最小 -->
 
+- [新功能] 新增 `CCXTCryptoFetcher` 加密货币数据源（基于 ccxt，默认 Kraken，可通过 `CCXT_EXCHANGE` 切换）。`is_crypto_code(code)` 识别 `BTC-USD`/`ETH-USD` 等格式后，`DataFetcherManager.get_daily_data` 优先走 CCXT 直连交易所、YFinance 兜底；`detect_market()` 新增 `crypto` 分支与对应分析指引；`trading_calendar` 将 crypto 视为 24/7 常开市场。ccxt 未安装时该数据源自动跳过，不影响现有 A 股 / 港股 / 美股链路。
+- [新功能] 新增 `data_provider.crypto_context_fetcher`：从 Alternative.me 拉取 Crypto Fear & Greed Index、从 CoinGecko 拉取全球加密市场概览与单币种指标，并在 `get_market_guidelines()` 返回的加密货币 prompt 中追加「实时市场数据」段，拉取失败时静默降级不阻塞分析。
+- [测试] 新增 `tests/test_ccxt_crypto_fetcher.py`（10 个用例），锁定 CCXT 日线 volume 归一化为 USD notional 的契约：以 `iloc[-2]`（前一交易日收盘价）作为常量乘子，rolling `volume_ratio` 相对原始 base-volume 零漂移（`places=10`），同一 UTC 日 intraday 多次拉取归一化结果完全一致；覆盖 1 行降级与 realtime `quoteVolume` 优先 / `baseVolume × last` 回退等边界。
+- [修复] `CCXTCryptoFetcher` 实时行情方法由 `get_realtime_data` 更名为 `get_realtime_quote` 并返回 `UnifiedRealtimeQuote`，使其与 `DataFetcherManager.get_realtime_quote` 的 `hasattr` 路由约定一致；修复前 CCXT 实时路径从未被管理器调用，所有加密货币实时行情会静默降级到非 CCXT 来源，随之失去 Kraken 直连的质量与 USD notional 一致性。
+- [修复] `crypto_context_fetcher.build_crypto_context` 对 CoinGecko 返回的 `market_cap_change_24h_pct`、`btc_dominance`、`ath_change_pct`、`price_change_7d_pct`、`price_change_30d_pct` 等可空字段统一 None 守卫，缺失字段降级为 `N/A` 而不是 `:+.1f` / `:.1f` 抛 TypeError 让整个加密市场上下文从 LLM prompt 中丢失。
+- [测试] `tests/test_ccxt_crypto_fetcher.py` 新增 `get_realtime_quote` 路由方法名回归守卫与 `UnifiedRealtimeQuote` 契约断言；新增 `tests/test_crypto_context_fetcher.py`（4 个用例）覆盖 CoinGecko 全球与单币数据 null 字段的降级路径。
 - [修复] 大盘复盘链路接入 `REPORT_LANGUAGE`：`REPORT_LANGUAGE=en` 时，A 股/合并复盘的 Prompt、章节标题、模板兜底文案与通知包装标题统一改为英文，避免出现英文正文外包中文标题的问题。
 - [修复] `AGENT_MAX_STEPS` 在 orchestrator 多 Agent 模式下统一明确为“默认作为各子 Agent 的步数上限而非硬覆盖；TechnicalAgent 等高默认值 Agent 会被封顶、低默认值 Agent 保持原值；当用户主动调高（>10）时，再统一覆盖所有子 Agent 采用全局值”，同时修复用户设置 12 但 TechnicalAgent 仍以默认 6 步运行并报 "Agent exceeded max steps" 的问题（fixes #1026）
 - [修复] Specialist（Skill）Agent 失败不再中断整个分析管线，改为与 intel/risk 相同的优雅降级策略
@@ -22,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [改进] Agent IntelAgent 新增公司公告搜索维度（上交所/深交所/cninfo）与主力资金流工具（get_capital_flow），修复 Agent 模式下公告和资金流数据经常缺失的问题
 - [修复] webui_frontend.py 在 static/index.html 存在但 static/assets/ 缺失时发出明确警告，避免用户因 CSS/JS 资源缺失导致页面元素异常变大却无从排查
 - [修复] `StockAnalysisPipeline` 搜索服务与社交舆情服务改为可选降级初始化：任一服务初始化异常时记录 warning 并以禁用状态继续运行，避免外部依赖抖动阻塞主分析链路与 SSE 进度回调。
+- [修复] `CCXTCryptoFetcher.get_daily_data()` 补全 BaseFetcher 标准列契约（amount/pct_chg/ma5/ma10/ma20/volume_ratio）：原实现直接返回裸 OHLCV 未调用 `_calculate_indicators()`，`storage.save_daily_data()` 整行 upsert 会将这些列写 NULL，导致加密货币 volume_ratio/ma* 信号全部失效（fixes PR #1037 P1-1）。
+- [修复] `trading_calendar.get_effective_trading_date("crypto")` 改为返回昨日 UTC 日期：MARKET_EXCHANGE["crypto"]=None 原先触发 fail-open 回落当前 UTC 自然日，pipeline resume 逻辑将 intraday-partial 24/7 bar 误判为已完结；同步补充 `timedelta` 缺失导入（fixes PR #1037 P1-2）。
+- [测试] `test_ccxt_crypto_fetcher.py` 新增标准列契约回归守卫；`test_trading_calendar.py` 新增 crypto 有效交易日两个回归守卫（15:30 UTC 返回昨日，00:00:01 UTC 仍返回前日）。
 - [文档] DEPLOY.md 和 deploy-webui-cloud.md 新增"UI 元素异常变大/布局错乱"排查步骤（重建 Docker 镜像或手动执行 npm run build）
 - [文档] 补充飞书 Webhook 配置说明：强调 `FEISHU_WEBHOOK_URL` 是群通知必填项、`FEISHU_WEBHOOK_SECRET` 与飞书机器人「签名校验」必须两端同时启用或同时关闭、`FEISHU_APP_SECRET` 仅用于应用/Stream Bot 模式不可替代 Webhook；同步完善英文指南并在 `.env.example` 为相关配置项补充内联说明注释
 
